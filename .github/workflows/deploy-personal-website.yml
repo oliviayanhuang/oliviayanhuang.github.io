@@ -1,0 +1,89 @@
+name: Deploy personal website
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: PRISM source branch, tag or commit (main for normal updates)
+        type: string
+        required: true
+        default: main
+      publish:
+        description: Publish the verified artifact to GitHub Pages
+        type: boolean
+        required: true
+        default: true
+
+concurrency:
+  group: personal-website-pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: source
+    steps:
+      - name: Check out website deployment repository
+        uses: actions/checkout@v6
+        with:
+          path: deployment
+          persist-credentials: false
+      - name: Check out editable Next.js source
+        uses: actions/checkout@v6
+        with:
+          repository: oliviayanhuang/PRISM
+          ref: ${{ inputs.source_ref }}
+          path: source
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: source/.nvmrc
+          cache: npm
+          cache-dependency-path: source/package-lock.json
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Build the academic website
+        run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+      - name: Verify static pages and resources
+        run: npm run verify:export
+      - name: Preserve the separate soundtrack website
+        run: |
+          test -f ../deployment/soundtrack/index.html
+          test ! -e out/soundtrack
+          cp -a ../deployment/soundtrack out/soundtrack
+          diff -qr ../deployment/soundtrack out/soundtrack
+          touch out/.nojekyll
+      - name: Record source revision
+        run: |
+          printf 'PRISM source commit: `%s`\n\nDeployment repository commit: `%s`\n' \
+            "$(git rev-parse HEAD)" "$(git -C ../deployment rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload verified Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: source/out
+
+  deploy:
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
